@@ -11,6 +11,7 @@
 # lengths=[100, 150, 200, 300, 500, 700, 1000, 1500, 2500, 3000]
 # seed=42
 # fragments_out = "test_out/fragments.fasta"
+# blast_dir = "test_out"
 
 #%%
 """
@@ -27,6 +28,8 @@ import time
 import sys
 import os
 import subprocess
+import json
+import auspice_tree_to_table as at
 import generate_div as gd
 
 # Default fragment lengths (used when --lengths is not given)
@@ -217,11 +220,6 @@ def json_to_meta(virus, nextstrain_meta_file):
 
     tree = download_nextstrain_tree(virus, output_tree)
 
-    import json
-    import pandas as pd
-    import sys
-    import auspice_tree_to_table as at
-
     with open(output_tree, "r", encoding="utf-8") as fh:
             tree_json = json.load(fh)
     
@@ -409,17 +407,121 @@ def load_blast_results(regions, blast_dir):
     return pd.concat(frames, ignore_index=True)
 
 
-def extract_regions(blast_results, sequences, min_length):
+def cds_in_window(offset, length, parent_cds_start, parent_cds_end):
     """
-    For each region: keep the best hit per query, filter by length,
-    and cut the aligned part out of the query sequence.
+    Map a parent CDS onto a window cut out of the parent.
+
+    The window covers parent positions [offset, offset + length); the CDS covers parent
+    positions [parent_cds_start, parent_cds_end). All coordinates are 0-based, end-exclusive.
+    Returns (cds_start, cds_end) relative to the window, or None if they do not overlap.
+
+    Window position i is parent position offset + i, so i is a codon boundary exactly when
+    (offset + i - parent_cds_start) % 3 == 0. When the window starts before the CDS, the CDS
+    begins at `shift`; when it starts inside the CDS, the first boundary is at shift % 3, which
+    Python keeps in {0, 1, 2}. Clamping to 0 instead would claim position 0 is always a codon
+    boundary and shift the frame. The end is clipped to the window and the trailing partial
+    codon is dropped, as it can never be checked for stop codons anyway.
+    """
+    shift = parent_cds_start - offset
+    cds_start = shift if shift >= 0 else shift % 3
+    cds_end = min(length, parent_cds_end - offset)
+    cds_end = cds_start + max(0, (cds_end - cds_start) // 3) * 3
+    if cds_start >= cds_end:
+        return None
+    return cds_start, cds_end
+
+
+STOP_CODONS = {"TAA", "TAG", "TGA"}
+
+
+def count_stops(seq):
+    """Number of in-frame stop codons in `seq`, read from position 0."""
+    return sum(1 for i in range(0, len(seq) - 2, 3) if seq[i:i + 3] in STOP_CODONS)
+
+
+def locate_cds(seq, est_start, est_end, search=30, tolerance=0.05):
+    """
+    Snap an estimated CDS (0-based, end-exclusive, relative to `seq`) onto the real ORF.
+
+    The estimate comes from subtracting BLAST coordinates, which assumes no indels before the
+    CDS. Indels in the 5'UTR break that and shift the frame. Two passes fix it:
+
+    1. Look for an ATG within `search` nt of the estimated start that opens an ORF whose length
+       is within `tolerance` of the expected CDS length. The closest one wins, and its first
+       in-frame stop becomes the end (stop codon excluded, like the reference annotation).
+    2. If there is none (the sequence starts inside the CDS, or has a frameshift), keep the
+       estimate but move it by -1, 0 or +1 nt to the frame with the fewest stop codons.
+
+    Bounds may lie outside `seq` (e.g. a negative start); cds_in_window() clips them.
+    """
+    s = str(seq).upper()
+    expected = est_end - est_start
+
+    candidates = []
+    for p in range(max(0, est_start - search), min(len(s) - 2, est_start + search + 1)):
+        if s[p:p + 3] != "ATG":
+            continue
+        for q in range(p, len(s) - 2, 3):
+            if s[q:q + 3] in STOP_CODONS:
+                if abs((q - p) - expected) <= tolerance * expected:
+                    candidates.append((abs(p - est_start), p, q))
+                break
+    if candidates:
+        _, p, q = min(candidates)
+        return p, q
+
+    def stops_in_frame(d):
+        window = cds_in_window(0, len(s), est_start + d, est_end + d)
+        return float("inf") if window is None else count_stops(s[window[0]:window[1]])
+
+    d = min((0, 1, -1), key=stops_in_frame)          # ties keep the original estimate
+    return est_start + d, est_end + d
+
+
+def extract_regions(blast_results, sequences, min_length, gff_file):
+    """
+    For each region: keep the best hit per query, filter by length, and cut the aligned part
+    out of the query sequence.
+
+    The fragment is never trimmed to a codon boundary. Instead, each record's description
+    records where the reference CDS falls inside the fragment, as 0-based, end-exclusive
+    coordinates: 'region=VP1 cds=12..876'. Downstream scripts read the frame from there,
+    so whole genomes keep their UTRs and still get a correct stop-codon check.
+    Records whose fragment does not overlap the CDS carry no cds= token.
+
     Returns {region: [SeqRecord, ...]}.
     """
     region_seqs = {}
+    gene_coords = parse_gff_gene_coords(gff_file)   # Already 0-based, end-exclusive
+
+    # A wrong coordinate convention would shift the reading frame and silently corrupt every
+    # stop-codon check downstream, so the gene lengths are checked once up front.
+    for gene in ["VP4", "VP1", "3D"]:
+        start, end = gene_coords[gene]
+        assert (end - start) % 3 == 0, f"{gene} length {end - start} is not a multiple of 3"
+    polyprotein_length = gene_coords["3D"][1] - gene_coords["VP4"][0]
+    assert polyprotein_length % 3 == 0, f"Polyprotein length {polyprotein_length} is not a multiple of 3"
+
+    # CDS bounds per region, in that region's SUBJECT coordinates. WG is BLASTed against the
+    # whole-genome reference; VP1 and 3D against single-gene references cut out of it, so those
+    # subjects start at codon position 1 and the CDS covers them entirely.
+    cds_bounds = {
+        "WG": (gene_coords["VP4"][0], gene_coords["3D"][1]),
+        "VP1": (0, gene_coords["VP1"][1] - gene_coords["VP1"][0]),
+        "3D": (0, gene_coords["3D"][1] - gene_coords["3D"][0]),
+    }
 
     for region, df in blast_results.groupby("region"):
-        df = df.copy()  # avoids SettingWithCopyWarning
+        df = df.copy()
         df["aln_len_ref"] = (df["send"] - df["sstart"]).abs() + 1
+        cds_start_ref, cds_end_ref = cds_bounds[region]
+
+        # Minus-strand hits would align the query in reverse complement, which breaks every
+        # coordinate mapping below, so they are dropped rather than silently mis-sliced.
+        n_minus = int((df["send"] < df["sstart"]).sum())
+        if n_minus:
+            print(f"{region}: dropped {n_minus} minus-strand hit(s)")
+            df = df[df["send"] >= df["sstart"]]
 
         # Best hit per query: longest alignment, then lowest e-value
         best = (
@@ -428,23 +530,50 @@ def extract_regions(blast_results, sequences, min_length):
         )
         best = best[best["aln_len_ref"] >= min_length[region]]
 
-        records = []
+        records, n_without_cds, n_stops_left = [], 0, 0
         for hit in best.itertuples():
             if hit.qseqid not in sequences:
                 continue
-            subseq = sequences[hit.qseqid].seq[hit.qstart - 1:hit.qend]  # BLAST is 1-based
-            if len(subseq) >= min_length[region]:
-                # region in the ID so the same accession can appear in several regions without duplicate IDs
-                records.append(SeqRecord(subseq, id=f"{hit.qseqid}_{region}", description=region))
 
-        print(f"{region}: retained {len(records)} of {len(sequences)} sequences")
+            query_start = hit.qstart - 1            # BLAST is 1-based; both become 0-based here
+            ref_start = hit.sstart - 1
+            subseq = sequences[hit.qseqid].seq[query_start:hit.qend]
+            if len(subseq) < min_length[region]:
+                continue
+
+            # Estimated CDS in fragment coordinates (start may be negative if the hit starts in the CDS)
+            est_start, est_end = cds_start_ref - ref_start, cds_end_ref - ref_start
+            if region == "WG":
+                # The WG fragment includes the 5'UTR, whose indels make the estimate unreliable
+                est_start, est_end = locate_cds(subseq, est_start, est_end)
+            cds = cds_in_window(0, len(subseq), est_start, est_end)
+            if cds is not None and count_stops(str(subseq[cds[0]:cds[1]]).upper()) > 0:
+                n_stops_left += 1
+
+            description = f"region={region}"
+            if cds is not None:
+                description += f" cds={cds[0]}..{cds[1]}"
+            else:
+                n_without_cds += 1                  # Fragment lies entirely outside the CDS
+
+            # region in the ID so the same accession can appear in several regions without duplicate IDs
+            records.append(SeqRecord(subseq, id=f"{hit.qseqid}_{region}", description=description))
+
+        print(f"{region}: retained {len(records)} of {len(sequences)} sequences"
+              + (f" ({n_without_cds} without a CDS overlap)" if n_without_cds else ""))
+        if n_stops_left:
+            print(f"{region}: {n_stops_left} record(s) still have in-frame stops in their CDS "
+                  f"(likely genuine frameshifts or sequencing errors)")
         region_seqs[region] = records
 
     return region_seqs
 
-
 def make_fragments(records, lengths, n_per_length=3, seed=42):
-    """Cut one random fragment per record; each length is used n_per_length times."""
+    """Cut one random fragment per record; each length is used n_per_length times.
+
+    The parent's cds= token is relative to the parent, so it is recomputed for each window
+    and appended to the label. Windows that miss the CDS get no token.
+    """
     target_lengths = [int(l) for l in lengths for _ in range(n_per_length)]
 
     rng = random.Random(seed)  # local generator, doesn't touch the global random state
@@ -456,8 +585,14 @@ def make_fragments(records, lengths, n_per_length=3, seed=42):
         if frag is None:
             print(f"Sequence {rec.id} is too short for fragment length {length}", file=sys.stderr)
             continue
-        start, end, subseq = frag
-        fragments.append(SeqRecord(subseq, id=rec.id, description=f"WG_{length}nt_{start}_{end}"))
+        start, end, subseq = frag              # 0-based, end-exclusive in the parent
+        description = f"WG_{length}nt_{start}_{end}"
+        parent_cds = gd.parse_cds(rec)
+        if parent_cds is not None:
+            cds = cds_in_window(start, len(subseq), *parent_cds)
+            if cds is not None:
+                description += f" cds={cds[0]}..{cds[1]}"
+        fragments.append(SeqRecord(subseq, id=rec.id, description=description))
 
     return fragments
 
@@ -468,7 +603,7 @@ def write_outputs(downsampled, out_dir):
         SeqIO.write(records, f"{out_dir}/downsampled_{region}.fasta", "fasta")
 
 
-def blast_sort(genes, lengths, reference_file, gff_file, filtered_seq,
+def blast_sort(genes, lengths, reference_file, gff_file, filtered_seq, 
                blast_dir="test_out", n_random=30, seed=42):
     """Run all steps and return {region: [SeqRecord, ...]}."""
     min_length = get_min_lengths(genes, reference_file, gff_file)
@@ -477,7 +612,7 @@ def blast_sort(genes, lengths, reference_file, gff_file, filtered_seq,
     blast_results = load_blast_results(regions, blast_dir)
     sequences = SeqIO.to_dict(SeqIO.parse(filtered_seq, "fasta"))  # {id: SeqRecord}
 
-    region_seqs = extract_regions(blast_results, sequences, min_length)
+    region_seqs = extract_regions(blast_results, sequences, min_length, gff_file)
 
     downsampled = {}
     for region, records in region_seqs.items():
@@ -519,8 +654,9 @@ def generate_fragments(reference_file, nextstrain_meta_file, virus, path_blastdb
     
     ## mutate the sequences with generate_div script
     for r in downsampled.keys():
-        gd.main(["-i", f"test_out/downsampled_{r}.fasta", "-o", f"test_out/mutated_{r}.fasta",
-                        "-d", "0.01", "-n", "1", "-ka", "2.0", "-s", f"{seed}"])
+        gd.main(["-i", f"test_out/downsampled_{r}.fasta",
+                "-o", f"test_out/mutated_{r}.fasta",
+                "-d", "0.01", "-s", f"{seed}"])        
         # -d sets the divergence levels. [0.01, 0.05, ...]
         # -n sets how many copies to make per sequence and level.
         # -ka sets the transition/transversion ratio.
