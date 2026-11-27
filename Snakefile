@@ -1,4 +1,6 @@
 from pathlib import Path
+import os
+os.environ["MPLBACKEND"] = "Agg"
 
 # Set the parameters
 REFERENCE_ACCESSION =   "U22521"
@@ -52,6 +54,7 @@ RELATED_SPECIES_LABEL =  "EV-A"      # optional: label for a closely related spe
 # pushed through the RIVM web tool in one batch (~200-300).
 FRAGMENT_GENES =         ["VP1", "3D"]   # currently only genes annotated in the GFF3 are supported
 FRAGMENT_LENGTHS =       [100, 150, 200, 300, 500, 700, 1000, 1500, 2500, 3000]
+FRAGMENT_DIVERGENCE =    [0.01]          # divergence levels for mutated fragments
 
 STAR_ROOT = True                   # whether to use star-like rooting method
 FETCH_SEQUENCES = True              # whether to fetch sequences from NCBI Virus via ingest workflow
@@ -357,7 +360,7 @@ rule get_outliers:
         nextclade = rules.align.output.tsv,
     output:
         outliers = "results/outliers.txt",
-        tmp = "tmp/outliers.txt",
+        tmp = temp("tmp/outliers.txt")
     params:
         allowed_divergence = lambda w: ALLOWED_DIVERGENCE,
     shell:
@@ -894,28 +897,6 @@ rule mutLabels:
         zip -rj dataset.zip  out-dataset/*
         """
 
-## Align every candidate parent to the reference once, so fragments can be cut in
-## reference coordinates. This is what lets partial sequences (the bulk of EV-A71
-## GenBank records are VP1 amplicons) contribute fragments in the regions they cover,
-## instead of restricting the benchmark to the few full-length genomes - most of which
-## are in the reference tree and therefore ineligible. Used only for coordinate
-## mapping; no clade call from this run enters the benchmark.
-rule align_fragment_parents:
-    input:
-        dataset = rules.assemble_dataset.output.dataset_zip,
-        sequences = SEQUENCES,
-    output:
-        aligned = "test_out/parents_aligned.fasta",
-    log:
-        "logs/align_fragment_parents.log",
-    shell:
-        """
-        nextclade3 run \
-            --input-dataset {input.dataset} \
-            --output-fasta {output.aligned} \
-            {input.sequences} > {log} 2>&1
-        """
-
 rule create_test:
     input:
         sequences = SEQUENCES,                                  # NCBI sequences
@@ -935,8 +916,12 @@ rule create_test:
         seed = 42,                                              # random seed number
         species_taxid = SPECIES_TAXID,                          # taxid of the species the target virus belongs to
         virus = config["attributes"]["name"],                   # virus name
-        genes = " ".join(FRAGMENT_GENES),              # currently only genes supported
-        lengths = " ".join(str(l) for l in FRAGMENT_LENGTHS),
+        genes = " ".join(FRAGMENT_GENES),                       # currently only genes supported
+        lengths = " ".join(str(l) for l in FRAGMENT_LENGTHS),   # fragment lengths
+        divergence = " ".join(str(d) for d in FRAGMENT_DIVERGENCE),  # divergence threshold for fragment generation
+
+    log:
+        "logs/create_test.log"
     shell:
         """
         mkdir -p test_out
@@ -953,6 +938,7 @@ rule create_test:
             --genes {params.genes} \
             --lengths {params.lengths} \
             --blastdb {output.path_blastdb} \
+            --div {params.divergence} \
             --nextstrain-file-path {output.nextstrain_meta_file} \
             --output-fragments {output.fragments} \
             --filtered-seq {output.filtered_seq} \
@@ -977,45 +963,34 @@ rule create_test:
             test_out/recombinants.fasta \
             {input.non_targets} \
             "$RELATED_FILE" > {output.test_sequences}
-            
         """
+
+NEXCLADE_TEST_PATH = "test_out/nextclade"
 
 rule analyze_test:
     input:
         dataset = rules.assemble_dataset.output.dataset_zip,
-        aligned = rules.align_fragment_parents.output.aligned,  # parents in reference coordinates
-        sequences = rules.create_test.output.test_sequences,                                  # NCBI sequences
-        ex_sequences = rules.assemble_dataset.output.sequences, # example sequences
-        nextstrain = "testing/nextstrain_vp1_metadata.tsv",     # Nextstrain VP1 assignment
-        clades = "results/clades_metadata.tsv",                 # Table containing clades and accession
-        RIVM = RIVM_CLADES,                                      # RIVM clade assignment
-        non_targets = NON_TARGET_SEQUENCES,                      # sequences from other species (negative controls)
-        related_species = RELATED_SPECIES_FASTA if os.path.exists(RELATED_SPECIES_FASTA) else [],  # or we do a Entrez with the taxonid
-        reference = REFERENCE_PATH,
+        sequences = rules.create_test.output.test_sequences,            # NCBI sequences + fragments + recombinants + non-targets + related species
+        nextstrain = rules.create_test.output.nextstrain_meta_file,     # Nextstrain VP1 assignment
         tree = "out-dataset/tree.json",
         properties = "results/virus_properties.json",
+        reference = REFERENCE_PATH,
     output:
-        # concrete files rather than directory("test_out"): other rules (test_clades,
-        # plot_clade_comparison) write into the same directory, which Snakemake forbids
-        # when the directory itself is declared as an output.
-        fragment_metadata = "test_out/fragment_metadata.tsv",
-        nextclade_tsv = "test_out/nextclade.tsv",
-        qc_plot = "test_out/test_sequences_qc_distribution.png",
+        nextclade_dir = directory(NEXCLADE_TEST_PATH),
+        nextclade_tsv = f"{NEXCLADE_TEST_PATH}/nextclade.tsv",
+        qc_plot = f"{NEXCLADE_TEST_PATH}/test_sequences_qc_distribution.png",
     params:
         do_alignment = "False",                                 # set to True to test the alignment of fragments (will run mafft on the fragments and reference)
         seed = 42,                                              # random seed number
-        species_taxid = SPECIES_TAXID,                          # taxid of the species the target virus belongs to
         seedCover = config["alignmentParams"]["minSeedCover"],  # min-seed-match
         virus = config["attributes"]["name"],                   # virus name
         abbrev = VIRUS_ABBREV,
         related_label = RELATED_SPECIES_LABEL,                  # closely related species to flag separately (optional)
         related_patterns = ["EV-A,CVA"],
-        fragment_genes = " ".join(FRAGMENT_GENES),              # currently only genes supported
-        fragment_lengths = " ".join(str(l) for l in FRAGMENT_LENGTHS),
     benchmark:
         "test_out/benchmarks/test.tsv"
     log:
-        "test_out/test.log"
+        "logs/test_dataset.log"
     shell:
         """
         mkdir -p test_out/benchmarks
@@ -1024,18 +999,17 @@ rule analyze_test:
         echo "\nRunning Nextclade3 on all test sequences..."
         time nextclade3 run \
             --input-dataset {input.dataset} \
-            --output-all test_out \
-            test_out/all_test_sequences.fasta \
+            --output-all {output.nextclade_dir} \
+            {input.sequences} \
             > {log} 2>&1
         echo "\nNextclade3 run completed. Log written to {log}."
 
         # Parse results
         python scripts/parse_nextclade_log.py \
             --log-file {log} \
-            --fasta-file test_out/all_test_sequences.fasta \
-            --tsv-file test_out/nextclade.tsv \
-            --fragment-metadata {output.fragment_metadata} \
-            --output-dir test_out \
+            --fasta-file {input.sequences} \
+            --tsv-file {output.nextclade_dir}/nextclade.tsv \
+            --output-dir {output.nextclade_dir} \
             --virus-name "{params.virus}" \
             --tree-file {input.tree} \
             --short-name {params.abbrev} \
@@ -1050,101 +1024,57 @@ rule analyze_test:
         fi
         """
 
-## Package the fragments for the manual RIVM round-trip.
+## Package the VP1 fragments (test_out/mutated_VP1.fasta) for the manual RIVM round-trip.
 ## Upload the resulting FASTA to the RIVM Enterovirus Genotyping Tool and save the
 ## CSV export as testing/rivm_results.csv, then run `snakemake test_clades`.
-## The non-target sequences are kept in a SEPARATE file: they are an optional
-## false-positive control (does either tool assign an EV-A71 clade to out-of-scope
-## input?), not part of the fragment benchmark, and mixing them into the fragment
-## upload would put non-fragments into the fragment results.
-rule prepare_rivm_input: # 1492684036
-    input:
-        fragments = rules.create_test.output.fragments,
-        # metadata = rules.test.output.fragment_metadata,  # not produced anymore
-        non_targets = NON_TARGET_SEQUENCES,
-    output:
-        upload = "test_out/fragments_for_rivm.fasta",
-        controls = "test_out/controls_for_rivm.fasta",
-    shell:
-        """
-        cp {input.fragments} {output.upload}
-        cp {input.non_targets} {output.controls}
-        echo "Upload {output.upload} ($(grep -c '^>' {output.upload}) fragments) to the"
-        echo "RIVM Enterovirus Genotyping Tool, then save the CSV as testing/rivm_results.csv"
-        echo "Optional negative control: {output.controls} ($(grep -c '^>' {output.controls}) sequences)"
-        """
+print("To test clade assignment, upload test_out/mutated_VP1.fasta to the RIVM Enterovirus Genotyping Tool and save the CSV export as testing/rivm_results.csv, then run 'snakemake test_clades'.")
 
 ## Test clade assignment: Nextclade vs RIVM on the same fragments
 rule test_clades:
     input:
         dataset = rules.assemble_dataset.output.dataset_zip,
         fragments = rules.create_test.output.fragments,
-        # metadata = rules.test.output.fragment_metadata,
         sequences = rules.create_test.output.test_sequences,
         rivm_results = "testing/rivm_results.csv",
-        name_map = "resources/clade_name_map.tsv",
+        rivm_WG = "resources/subgenotypes_rivm.csv",
+        gff = "dataset/genome_annotation.gff3",
+        nextstrain = rules.create_test.output.nextstrain_meta_file,
     output:
-        report = "test_out/results/clade_assignment_report.tsv",
-        summary = "test_out/results/clade_assignment_summary.tsv",
-        summary_global = "test_out/results/clade_assignment_summary_global.tsv",
+        dir = directory("test_out/clades/nextclade"),
+        figures = directory("test_out/clades/figures"),
+        report = "test_out/clades/clade_assignment_report.tsv",
+        summary = "test_out/clades/clade_assignment_summary.tsv",
     params:
         recombinant_clades = ",".join(RECOMBINANT_CLADES),
         virus = VIRUS_ABBREV,
     benchmark:
-        "test_out/benchmarks/test_clades.tsv"
+        "benchmarks/test_clades.tsv"
     log:
-        "test_out/clade_assignment.log"
+        "log/clade_assignment.log"
     shell:
         """
-        mkdir -p test_out/results test_out/benchmarks
+        mkdir -p {output.dir}
 
         /usr/bin/time -v -o test_out/benchmarks/nextclade_fragments.time \
             nextclade3 run \
             --input-dataset {input.dataset} \
-            --output-all test_out/results \
+            --output-all {output.dir} \
             {input.fragments} > {log} 2>&1
 
-        # Nextclade on the parent whole genomes, for the self-consistency metric
-        tail -n +2 {input.metadata} | cut -f2 | sort -u > test_out/parent_accessions.txt
-        seqkit grep -f test_out/parent_accessions.txt {input.sequences} \
-            > test_out/parent_sequences.fasta
-
-        nextclade3 run \
-            --input-dataset {input.dataset} \
-            --output-tsv test_out/clade_assignment_results/nextclade_wg.tsv \
-            test_out/parent_sequences.fasta >> {log} 2>&1
-
         python scripts/compare_clade_assignments.py \
-            --fragment-metadata {input.metadata} \
-            --nextclade test_out/clade_assignment_results/nextclade.tsv \
-            --nextclade-wg test_out/clade_assignment_results/nextclade_wg.tsv \
+            --nextclade {output.dir}/nextclade.tsv \
             --rivm {input.rivm_results} \
-            --clade-name-map {input.name_map} \
+            --wg-rivm {input.rivm_WG} \
             --virus "{params.virus}" \
             --recombinant-clades "{params.recombinant_clades}" \
             --report {output.report} \
-            --summary {output.summary} \
-            --summary-global {output.summary_global}
-        """
+            --summary {output.summary}
 
-
-rule plot_clade_comparison:
-    input:
-        report = rules.test_clades.output.report,
-        summary = rules.test_clades.output.summary,
-        gff = "dataset/genome_annotation.gff3",
-    output:
-        # a directory, not a named file: the script writes one subdirectory per arm
-        # (main/, matched/), and the matched arm disappears when
-        # FRAGMENT_MATCHED_REPLICATES is 0, so the exact file set is data-dependent
-        figures = directory("test_out/figures"),
-    shell:
-        """
         python scripts/plot_clade_comparison.py \
-            --report {input.report} \
-            --summary {input.summary} \
+            --report {output.report} \
+            --summary {output.summary} \
             --gff {input.gff} \
-            --output-dir test_out/figures
+            --output-dir {output.figures}
         """
 
 
@@ -1153,7 +1083,6 @@ rule plot_clade_comparison:
 rule test_all:
     input:
         rules.test_clades.output.summary,
-        rules.plot_clade_comparison.output.figures,
 
 
 rule clean:

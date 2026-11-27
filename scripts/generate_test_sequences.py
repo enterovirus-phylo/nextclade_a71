@@ -625,7 +625,7 @@ def blast_sort(genes, lengths, reference_file, gff_file, filtered_seq,
 
 
 def generate_fragments(reference_file, nextstrain_meta_file, virus, path_blastdb,
-                       sequences_file, filtered_seq, fragments_out,
+                       sequences_file, filtered_seq, fragments_out, div = [0.01, 0.05],
                        lengths=None, genes=None, gff_file=None, seed=42,
                        ):
     """
@@ -656,7 +656,7 @@ def generate_fragments(reference_file, nextstrain_meta_file, virus, path_blastdb
     for r in downsampled.keys():
         gd.main(["-i", f"test_out/downsampled_{r}.fasta",
                 "-o", f"test_out/mutated_{r}.fasta",
-                "-d", "0.01", "-s", f"{seed}"])        
+                "-d", *[str(d) for d in div], "-s", f"{seed}"])        
         # -d sets the divergence levels. [0.01, 0.05, ...]
         # -n sets how many copies to make per sequence and level.
         # -ka sets the transition/transversion ratio.
@@ -738,6 +738,7 @@ if __name__ == "__main__":
     parser.add_argument("--blastdb", required=False, help="Path to BLAST database directory")
 
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
+    parser.add_argument("--div", type=float, nargs='+', default=[0.01, 0.05], help="Divergence threshold for fragment generation")
     parser.add_argument("--taxid", type=str, required=False, help="NCBI Taxon ID for EV species (if not provided as file)")
     parser.add_argument("--virus", type=str, required=False, default="EV", help="Name of dataset virus to exclude from Entrez fetch")
     parser.add_argument("--genes", required=False, nargs='+', default=None, help="Genes for which fragments are created")
@@ -775,7 +776,7 @@ if __name__ == "__main__":
         sys.exit(1)
 
     n_frags = generate_fragments(args.reference,args.nextstrain_file_path, args.virus, args.blastdb,
-                                 args.sequences, args.filtered_seq, args.output_fragments,
+                                 args.sequences, args.filtered_seq, args.output_fragments, div=args.div,
                                  lengths=args.lengths, genes=args.genes, gff_file=args.gff,
                                  seed=args.seed)
     
