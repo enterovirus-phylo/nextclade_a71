@@ -1041,9 +1041,10 @@ rule test_clades:
         nextstrain = rules.create_test.output.nextstrain_meta_file,
     output:
         dir = directory("test_out/clades/nextclade"),
-        figures = directory("test_out/clades/figures"),
         report = "test_out/clades/clade_assignment_report.tsv",
         summary = "test_out/clades/clade_assignment_summary.tsv",
+        table_class = "test_out/clades/table_clade_by_class.tsv",
+        table_length = "test_out/clades/table_clade_by_length.tsv",
     params:
         recombinant_clades = ",".join(RECOMBINANT_CLADES),
         virus = VIRUS_ABBREV,
@@ -1065,16 +1066,13 @@ rule test_clades:
             --nextclade {output.dir}/nextclade.tsv \
             --rivm {input.rivm_results} \
             --wg-rivm {input.rivm_WG} \
+            --nextstrain {input.nextstrain} \
             --virus "{params.virus}" \
             --recombinant-clades "{params.recombinant_clades}" \
             --report {output.report} \
-            --summary {output.summary}
-
-        python scripts/plot_clade_comparison.py \
-            --report {output.report} \
             --summary {output.summary} \
-            --gff {input.gff} \
-            --output-dir {output.figures}
+            --table-class {output.table_class} \
+            --table-length {output.table_length}
         """
 
 

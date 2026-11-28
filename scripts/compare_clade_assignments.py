@@ -65,16 +65,93 @@ def check(called, truth):
     else:
         return "wrong_clade"
 
+# --- Publication tables -----------------------------------------------------
+# Both tables report only the number of correct calls (call == Nextstrain clade of the parent);
+# wrong and unassigned are implied by n - correct.
 
-def wilson(successes, total, z=1.96):
-    """Wilson score interval - well-behaved at the 0% and 100% rates this benchmark hits."""
-    if total == 0:
-        return (float("nan"), float("nan"))
-    p = successes / total
-    denom = 1 + z**2 / total
-    centre = (p + z**2 / (2 * total)) / denom
-    margin = z * math.sqrt(p * (1 - p) / total + z**2 / (4 * total**2)) / denom
-    return (max(0.0, 100 * (centre - margin)), min(100.0, 100 * (centre + margin)))
+# VP1-covering classes first: RIVM is only comparable there
+CLASS_ORDER = ["VP1", "WG_overlap", "3D", "WG_outside"]
+VP1_CLASSES = {"VP1", "WG_overlap"}
+CLASS_LABELS = {
+    "VP1": "Complete VP1",
+    "3D": "Complete 3D",
+    "WG_overlap": "Whole-genome fragment, overlaps VP1",
+    "WG_outside": "Whole-genome fragment, outside VP1",
+}
+
+
+def length_range(lengths):
+    """Format a set of fragment lengths as '891' or '816–891'."""
+    lo, hi = int(lengths.min()), int(lengths.max())
+    return str(lo) if lo == hi else f"{lo}–{hi}"
+
+
+def fragment_class(row):
+    if row["region"] == "WG":
+        return "WG_overlap" if row["VP1_covered"] else "WG_outside"
+    return row["region"]
+
+
+def scored(meta):
+    """Fragments with a ground truth, with boolean 'correct' columns for both tools."""
+    meta = meta[meta["nextclade_outcome"] != "no_truth"].copy()
+    meta["nextclade_ok"] = meta["nextclade_outcome"] == "exact"
+    meta["rivm_ok"] = meta["rivm_outcome"] == "exact"
+    return meta
+
+
+def class_table(meta, virus):
+    """Table A: one row per fragment class, correct calls as 'n (%)'.
+    RIVM is shown as '–' for classes without VP1, where it cannot be compared."""
+    meta = scored(meta)
+    meta["fragment_class"] = meta.apply(fragment_class, axis=1)
+
+    rows = []
+    for c in CLASS_ORDER:
+        group = meta[meta["fragment_class"] == c]
+        if group.empty:
+            continue
+        n = len(group)
+        cell = lambda ok: f"{ok} ({100 * ok / n:.1f})"
+        rows.append({
+            "Virus": virus,
+            "Fragment class": CLASS_LABELS[c],
+            "Length (nt)": length_range(group["length"]),
+            "n": n,
+            "Nextclade correct, n (%)": cell(group["nextclade_ok"].sum()),
+            "RIVM correct, n (%)": cell(group["rivm_ok"].sum()) if c in VP1_CLASSES else "–",
+        })
+    return pd.DataFrame(rows)
+
+
+def length_table(meta, virus):
+    """Table B: complete VP1 and 3D as one row each, then whole-genome fragments split
+    by VP1 overlap and listed by length; cells as 'correct/n'.
+    RIVM is shown as '–' where VP1 is not covered, since it cannot be compared there."""
+    meta = scored(meta)
+    meta["fragment_class"] = meta.apply(fragment_class, axis=1)
+
+    rows = []
+    for c in ["VP1", "3D", "WG_overlap", "WG_outside"]:
+        group = meta[meta["fragment_class"] == c]
+        if group.empty:
+            continue
+        # complete regions collapse to one row, whole-genome fragments get one row per length
+        if c.startswith("WG"):
+            subgroups = [(str(length), g) for length, g in group.groupby("length", sort=True)]
+        else:
+            subgroups = [(length_range(group["length"]), group)]
+        for length_label, g in subgroups:
+            n = len(g)
+            rows.append({
+                "Virus": virus,
+                "Fragment class": CLASS_LABELS[c],
+                "Length (nt)": length_label,
+                "n": n,
+                "Nextclade correct": f"{g['nextclade_ok'].sum()}/{n}",
+                "RIVM correct": f"{g['rivm_ok'].sum()}/{n}" if c in VP1_CLASSES else "–",
+            })
+    return pd.DataFrame(rows)
 
 
 
@@ -90,6 +167,8 @@ def main():
     parser.add_argument("--max-missing-rivm", type=float, default=0.1, help="Fail if more than this fraction of fragments are absent from the RIVM export (catches a stale rivm_results.csv)")
     parser.add_argument("--report", required=True, help="Output per-fragment TSV")
     parser.add_argument("--summary", required=True, help="Output summary TSV, by region and length")
+    parser.add_argument("--table-class", help="Output publication table A (correct calls by fragment class) TSV")
+    parser.add_argument("--table-length", help="Output publication table B (correct calls by fragment length) TSV")
     args = parser.parse_args()
 
     # read all files into memory
@@ -180,6 +259,15 @@ def main():
             rivm_self_unassigned=("rivm_self_outcome", lambda x: (x == "unassigned").sum()),
         )
     )
+
+    meta.to_csv(args.report, sep="\t", index=False)
+    summary.reset_index().to_csv(args.summary, sep="\t", index=False)
+
+    # --- Publication tables -------------------------------------------------
+    if args.table_class:
+        class_table(meta, virus).to_csv(args.table_class, sep="\t", index=False)
+    if args.table_length:
+        length_table(meta, virus).to_csv(args.table_length, sep="\t", index=False)
 
 
 if __name__ == "__main__":
