@@ -11,7 +11,7 @@ This repository contains a robust, reproducible workflow for building a custom [
 mkdir -p dataset data ingest resources results scripts
 
 # 2. Generate reference files
-python3 scripts/generate_from_genbank.py --reference "U22521.1" --output-dir dataset/
+python3 scripts/generate_from_genbank.py --reference "AY426531.1" --output-dir dataset/
 
 # 3. Configure pathogen.json (edit manually)
 
@@ -92,12 +92,12 @@ See the [Nextclade pathogen config documentation](https://docs.nextstrain.org/pr
 
 ### 3. Prepare GenBank Reference
 
-Copy your GenBank file to `resources/reference.gb` and edit it to ensure compatibility with the workflow.
+Copy your GenBank file to `resources/reference.gbk` and edit it to ensure compatibility with the workflow.
 
 **Important requirements:**
 
 - Each coding sequence (CDS) must have either a `product` or `gene` name present
-- The annotation keys must **match exactly** between `reference.gb` and `genome_annotation.gff3`
+- The annotation keys must **match exactly** between `reference.gbk` and `genome_annotation.gff3`
 - Use simple, consistent names (e.g., `product="VP1"` instead of `product="VP1_protein"`)
 - Remove any genes that are not relevant for your dataset
 
@@ -249,50 +249,76 @@ The workflow will:
 
 `rule test_clades` compares Nextclade against the [RIVM Enterovirus Genotyping
 Tool](https://www.rivm.nl/mpf/typingtool/enterovirus/) on the same set of sequence
-fragments, to quantify how each tool degrades as the input shrinks and moves away from
-VP1. The RIVM tool is a web service with no API, so the round-trip is manual:
+fragments. The aim is to measure how each tool's clade calls hold up as the input gets
+shorter and moves away from VP1. The RIVM tool is a web service with no API, so one step
+is manual:
 
 ```bash
-# 1. Generate the fragment set and the upload FASTA
-snakemake --cores 9 test_out/fragments_for_rivm.fasta
+# 1. Build the dataset and generate the fragment set (rule create_test)
+snakemake --cores 9 test_out/fragments.fasta
 
-# 2. Upload test_out/fragments_for_rivm.fasta to the RIVM Enterovirus Genotyping Tool,
+# 2. Upload test_out/fragments.fasta to the RIVM Enterovirus Genotyping Tool,
 #    then save the CSV export as testing/rivm_results.csv
 
-# 3. Score both tools and draw the figures
-snakemake --cores 9 test_all
+# 3. Run Nextclade on the fragments and score both tools
+snakemake --cores 9 test_clades
 ```
 
-Outputs land in `test_out/`:
+**Fragment design.** `create_test` (via `scripts/generate_test_sequences.py`) only uses
+parent sequences that have a clade in the Nextstrain EV-A71 build. That build's
+metadata is downloaded to `test_out/nextstrain_vp1_metadata.tsv`. The parents are
+BLASTed against the reference, and three fragment sets of 30 sequences each are drawn at
+random:
+
+- **VP1**: the complete VP1 region
+- **3D**: the complete 3D region
+- **WG**: one random window cut from a whole genome, at a length taken from
+  `FRAGMENT_LENGTHS` (each length is used 3 times, so 10 lengths fill the 30 slots)
+
+Every fragment is then mutated to each divergence level in `FRAGMENT_DIVERGENCE`. With the
+defaults (`FRAGMENT_GENES = ["VP1", "3D"]` and `FRAGMENT_DIVERGENCE = [0.01]`) that gives
+3 x 30 x 1 = 90 fragments. Fragment names have the form `<accession>_<region>_div<d>`, and
+the scoring step uses those names to match the Nextclade and RIVM results to each other.
+Keep the total small enough for one RIVM upload.
+
+**Scoring.** `scripts/compare_clade_assignments.py` scores each fragment call against the
+Nextstrain clade of the parent sequence:
+
+- *Nextclade*: the fragment call is compared directly with the Nextstrain clade.
+- *RIVM (agreement)*: RIVM's `VP1 subgenogroup` call is first converted to Nextstrain
+  names, then compared. The name mapping is built automatically from the parents, by
+  pairing RIVM's whole-genome call (`resources/subgenotypes_rivm.csv`) with the parent's
+  Nextstrain clade.
+- *RIVM (self-consistency)*: the fragment call is compared with RIVM's own whole-genome
+  call on the parent, without any name mapping.
+
+Each call is scored as `exact`, `wrong_clade` or `unassigned` (RIVM's "Could not assign"
+counts as unassigned). Parents without a Nextstrain clade are scored `no_truth` and left
+out of the tables. Whole-genome windows are also marked by whether they cover VP1 (at
+least 100 nt of alignment overlapping VP1). RIVM assigns subgenogroups from VP1, so RIVM
+results are only reported for fragments that cover VP1.
+
+Outputs land in `test_out/clades/`:
 
 | file | contents |
 |---|---|
-| `fragment_metadata.tsv` | one row per fragment: parent accession, region, length, true coordinates, both whole-genome ground truths |
-| `clade_assignment_report.tsv` | per-fragment calls and outcomes for both tools |
-| `clade_assignment_summary.tsv` | counts and rates with 95% Wilson CIs, by region and length |
-| `clade_assignment_summary_global.tsv` | the same, rolled up per region and overall |
-| `figures/` | assignment rate, accuracy-given-assigned, outcome composition, confusion, outcome by genomic position |
-| `benchmarks/` | Snakemake runtimes plus `/usr/bin/time -v` output for the Nextclade runs |
+| `nextclade/` | full Nextclade output for the fragments |
+| `clade_assignment_report.tsv` | one row per fragment: both tools' calls, the ground truths, alignment coordinates, VP1 coverage and outcomes |
+| `clade_assignment_summary.tsv` | counts of `exact` / `wrong` / `unassigned` per tool, by region, VP1 coverage and fragment length |
+| `table_clade_by_class.tsv` | correct calls, n (%), for each fragment class: complete VP1, complete 3D, whole-genome window overlapping VP1, whole-genome window outside VP1 |
+| `table_clade_by_length.tsv` | correct calls (correct/n) for each fragment class, with whole-genome windows split by length |
 
-**Fragment design** is set at the top of the Snakefile: `FRAGMENT_LENGTHS` x
-(`FRAGMENT_GENES` + a random whole-genome window) x `FRAGMENT_REPLICATES`. The replicates
-are what make the confidence intervals meaningful, and parent sequences are drawn
-round-robin across clades so the benchmark does not collapse onto the few
-heavily-sequenced ones. Keep the total within a single RIVM batch (~200-300); cells where
-the requested length exceeds the gene are skipped, so e.g. no 1500nt VP1 fragments exist.
+The Nextclade log is written to `log/clade_assignment.log`. Runtime is recorded in
+`benchmarks/test_clades.tsv`, and the `/usr/bin/time -v` output for the Nextclade run is in
+`benchmarks/nextclade_fragments.time`.
 
-**Two metrics are reported per tool.** *Agreement* scores the fragment call against the
-shared Nextstrain ground truth (after nomenclature mapping via
-`resources/clade_name_map.tsv`), and *self-consistency* scores it against the same tool's
-own whole-genome call on the parent sequence. Outcomes are not binary: `exact`,
-`ancestral` (a correct but less-resolved parent clade, e.g. C2 for a C2.3 fragment),
-`wrong_clade`, `wrong_type` (typed as another serotype) and `unassigned` are counted
-separately, because "could not answer" and "answered wrongly" are very different failures.
-
-**Note on staleness.** `testing/rivm_results.csv` has no producing rule - if the fragment
-set is regenerated, the old export no longer matches and RIVM would silently appear to
-assign nothing. `compare_clade_assignments.py` therefore fails loudly when too many
-fragments are missing from the export; re-do the upload when that happens.
+> [!WARNING]
+> **Re-upload to RIVM whenever the fragments change.** No rule produces
+> `testing/rivm_results.csv`. If `test_out/fragments.fasta` is regenerated (for example
+> after new sequences or a change to `FRAGMENT_*`), the old export no longer matches it.
+> The fragments that are missing from the export are scored as RIVM `unassigned`, so they
+> look like real failures. The fragment set uses a fixed seed (`seed = 42`), so it only
+> changes when the inputs change.
 
 ### Labeling Mutations of Interest
 
