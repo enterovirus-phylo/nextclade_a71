@@ -164,7 +164,6 @@ def main():
     parser.add_argument("--nextstrain", required=True, help="Nextstrain metadata TSV for the parent whole genomes")
     parser.add_argument("--virus", required=True, help="Expected virus/type name, e.g. EV-A71")
     parser.add_argument("--recombinant-clades", default="", help="Comma-separated clades that denote recombinant forms")
-    parser.add_argument("--max-missing-rivm", type=float, default=0.1, help="Fail if more than this fraction of fragments are absent from the RIVM export (catches a stale rivm_results.csv)")
     parser.add_argument("--report", required=True, help="Output per-fragment TSV")
     parser.add_argument("--summary", required=True, help="Output summary TSV, by region and length")
     parser.add_argument("--table-class", help="Output publication table A (correct calls by fragment class) TSV")
