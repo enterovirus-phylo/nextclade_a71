@@ -89,10 +89,10 @@ rule serve:
 
 rule test_all:
     input:
-        rules.create_test.output.test_sequences,
-        rules.analyze_test.output.nextclade_tsv,
-        rules.test_clades.output.summary,
-
+        "test_out/all_test_sequences.fasta",
+        "test_out/nextclade/nextclade.tsv",
+        "test_out/clades/clade_assignment_summary.tsv",
+        
 if FETCH_SEQUENCES == True:
     rule fetch:
         input:
@@ -1041,7 +1041,8 @@ rule test_clades:
         sequences = rules.create_test.output.test_sequences,
         rivm_results = "testing/rivm_results.csv",
         rivm_WG = RIVM_CLADES,
-        gff = "dataset/genome_annotation.gff3",
+        clade_map = "resources/clade_name_map.json",           # RIVM clade -> Nextstrain subclades it covers
+        gff =GFF_PATH,
         nextstrain = rules.create_test.output.nextstrain_meta_file,
     output:
         dir = directory("test_out/clades/nextclade"),
@@ -1070,6 +1071,7 @@ rule test_clades:
             --nextclade {output.dir}/nextclade.tsv \
             --rivm {input.rivm_results} \
             --wg-rivm {input.rivm_WG} \
+            --clade-map {input.clade_map} \
             --nextstrain {input.nextstrain} \
             --virus "{params.virus}" \
             --recombinant-clades "{params.recombinant_clades}" \

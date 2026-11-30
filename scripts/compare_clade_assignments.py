@@ -13,6 +13,7 @@ VP1-based, so it is structurally unable to call fragments from elsewhere in the 
 while remaining accurate on the fragments it can call.
 """
 import argparse
+import json
 import math
 import sys
 import pandas as pd
@@ -36,7 +37,6 @@ import numpy as np
 
 # # all params
 # recombinant_clades = [c for c in recombinant_clades.split(",") if c]
-# max_missing_rivm = 0.1
 
 # compared case-insensitively: nextclade emits lowercase "unassigned", RIVM "Could not assign"
 UNASSIGNED_VALUES = {"", "na", "NaN", "nan", "none", "could not assign", "unassigned"}
@@ -162,6 +162,7 @@ def main():
     parser.add_argument("--rivm", required=True, help="RIVM typing tool CSV export")
     parser.add_argument("--wg-rivm", required=True, help="RIVM whole-genome typing CSV export")
     parser.add_argument("--nextstrain", required=True, help="Nextstrain metadata TSV for the parent whole genomes")
+    parser.add_argument("--clade-map", required=True, help="JSON mapping each RIVM clade to the Nextstrain subclades it covers")
     parser.add_argument("--virus", required=True, help="Expected virus/type name, e.g. EV-A71")
     parser.add_argument("--recombinant-clades", default="", help="Comma-separated clades that denote recombinant forms")
     parser.add_argument("--report", required=True, help="Output per-fragment TSV")
@@ -179,7 +180,6 @@ def main():
     # all params
     virus = args.virus
     recombinant_clades = [c for c in args.recombinant_clades.split(",") if c]
-    max_missing_rivm = args.max_missing_rivm
 
     # normalise missing values
     nextclade.clade = nextclade.clade.map(norm)
@@ -221,19 +221,20 @@ def main():
     meta["VP1_covered"] = (meta["alignmentStart"] <= vp1_end) & (meta["alignmentEnd"] >= vp1_start) & (
         (meta["alignmentEnd"] - meta["alignmentStart"]) >= 100)
 
-    # map WG RIVM clade names to Nextstrain nomenclature, don't map nan
-    rivm2ns = {}
-    
-    for _, row in meta.iterrows():
-        if row["rivm_WG"] not in {"NA", "nan"} and row["nextstrain"] not in {"NA", "nan"} and row["rivm_WG"] != row["nextstrain"]:
-            rivm2ns[row["rivm_WG"]] = row["nextstrain"]
+    # RIVM names are coarser than Nextstrain's, so collapse the Nextstrain ground truth to
+    # RIVM's resolution (e.g. C1.3 -> C1) rather than guessing a subclade from a RIVM call.
+    # Clades not listed in the map are assumed to have the same name in both systems.
+    with open(args.clade_map) as fh:
+        clade_map = json.load(fh)
+    ns2rivm = {sub: parent for parent, subs in clade_map.items() for sub in subs}
+    meta["nextstrain_rivm_level"] = meta["nextstrain"].map(
+        lambda x: ns2rivm.get(x, x) if pd.notna(x) else x)
 
-   
     # --- Outcomes -----------------------------------------------------------
     # summarize how many fragments are correctly typed by RIVM, and by nextclade, both compared to Nextstrain
     meta = meta.assign(
         nextclade_outcome=meta.apply(lambda x: check(x["nextclade"], x["nextstrain"]), axis=1),
-        rivm_outcome=meta.apply(lambda x: check(x["rivm_corrected"], x["nextstrain"]), axis=1),
+        rivm_outcome=meta.apply(lambda x: check(x["rivm_fragment"], x["nextstrain_rivm_level"]), axis=1),
         rivm_self_outcome=meta.apply(lambda x: check(x["rivm_fragment"], x["rivm_WG"]), axis=1),
     )
 

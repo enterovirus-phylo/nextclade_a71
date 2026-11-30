@@ -44,3 +44,4 @@ testing/missing_RIVM.fasta
 
 dag.png
 ingest/vendored/*
+log/*.log
