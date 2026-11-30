@@ -38,10 +38,12 @@ INFERRED_ANCESTOR =     "resources/inferred-root.fasta"
 # Testing resources
 NON_TARGET_SEQUENCES =  "testing/non-EV-A_sequence.fasta"  # sequences from other species, used as negative controls
 RELATED_SPECIES_FASTA = "testing/EV_A.fasta"                # other serotypes of the same species (skips NCBI fetch if present)
-RIVM_CLADES =            "resources/subgenotypes_rivm.csv"  # RIVM clade/subgenogroup assignment used to label test fragments
+RIVM_CLADES =           "resources/subgenotypes_rivm.csv"  # RIVM clade/subgenogroup assignment used to label test fragments
+NEXCLADE_TEST_PATH =    "test_out/nextclade"
+
 
 # To test recently released sequences, add them to this file (one accession per line) and they will be included in the test dataset
-NEW_ADDS = "testing/new_adds.txt"
+NEW_ADDS =              "testing/new_adds.txt"
 
 # Test rule parameters (rule `test`) - species-specific, override per virus/species
 VIRUS_ABBREV =           "EV-A71"    # short abbreviation for the target virus, used in test sequence labels/filenames
@@ -217,7 +219,7 @@ if STATIC_ANCESTRAL_INFERRENCE and not INFERRENCE_RERUN:
             seq = SEQUENCES,
             meta_ancestral = "resources/static_inferred_metadata.tsv",
             inref = INFERRED_ANCESTOR,
-            RIVM = "resources/subgenotypes_rivm.csv",
+            RIVM = RIVM_CLADES,
         output:
             seq = INFERRED_SEQ_PATH,
             meta = INFERRED_META_PATH,
@@ -965,7 +967,6 @@ rule create_test:
             "$RELATED_FILE" > {output.test_sequences}
         """
 
-NEXCLADE_TEST_PATH = "test_out/nextclade"
 
 rule analyze_test:
     input:
@@ -1036,7 +1037,7 @@ rule test_clades:
         fragments = rules.create_test.output.fragments,
         sequences = rules.create_test.output.test_sequences,
         rivm_results = "testing/rivm_results.csv",
-        rivm_WG = "resources/subgenotypes_rivm.csv",
+        rivm_WG = RIVM_CLADES,
         gff = "dataset/genome_annotation.gff3",
         nextstrain = rules.create_test.output.nextstrain_meta_file,
     output:
