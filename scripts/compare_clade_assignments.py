@@ -56,9 +56,9 @@ def norm(value):
 
 def check(called, truth):
     """Return a per-row outcome for a called clade vs the truth."""
-    if truth == "NA" or truth == "nan":
+    if pd.isna(truth) or truth == "NA" or truth == "nan":
         return "no_truth"
-    if called == "NA" or called == "nan":
+    if pd.isna(called) or called == "NA" or called == "nan":
         return "unassigned"
     if called == truth:
         return "exact"
