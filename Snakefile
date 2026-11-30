@@ -1055,7 +1055,7 @@ rule test_clades:
     benchmark:
         "benchmarks/test_clades.tsv"
     log:
-        "log/clade_assignment.log"
+        "logs/clade_assignment.log"
     shell:
         """
         mkdir -p {output.dir}
