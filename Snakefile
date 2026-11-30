@@ -994,13 +994,11 @@ rule analyze_test:
         related_label = RELATED_SPECIES_LABEL,                  # closely related species to flag separately (optional)
         related_patterns = ["EV-A,CVA"],
     benchmark:
-        "test_out/benchmarks/test.tsv"
+        "benchmarks/analyze_test.tsv"
     log:
         "logs/test_dataset.log"
     shell:
         """
-        mkdir -p test_out/benchmarks
-
         # Run Nextclade
         echo "\nRunning Nextclade3 on all test sequences..."
         time nextclade3 run \
@@ -1062,7 +1060,7 @@ rule test_clades:
         """
         mkdir -p {output.dir}
 
-        /usr/bin/time -v -o test_out/benchmarks/nextclade_fragments.time \
+        /usr/bin/time -v -o benchmarks/nextclade_fragments.time \
             nextclade3 run \
             --input-dataset {input.dataset} \
             --output-all {output.dir} \
