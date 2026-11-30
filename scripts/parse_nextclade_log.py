@@ -190,7 +190,7 @@ def categorize_test_sequences(failed_sequences, fasta_file, qc_status, virus_nam
             categories['inter_recombinants'].append(seq_id)
         elif seq_id.startswith('intra_'):  # Intra-recombinants
             categories['intra_recombinants'].append(seq_id)
-        elif '_div0.01' in seq_id:  # Fragments
+        elif '_div' in seq_id:  # Fragments
             categories['fragments'].append(seq_id)
         elif related_label in description or related_patterns and any(p in description for p in related_patterns) or re.sub(r'\d+', '', virus_name).lower() in description.lower():
             if virus_name not in description and short_name not in description:
