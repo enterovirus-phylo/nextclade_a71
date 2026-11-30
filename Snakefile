@@ -73,7 +73,6 @@ configfile: PATHOGEN_JSON
 rule all:
     input:
         auspice = "results/auspice.json",
-        augur_jsons = "test_out/nextclade.tsv",  # rule `test`; a literal path since rule test is defined further below
         data = "dataset.zip",
         seqs = "results/example_sequences.fasta",
         json = "results/virus_properties.json",
@@ -88,6 +87,11 @@ rule serve:
     params: "out-dataset"
     shell: "serve --cors {params} -l 3000"
 
+rule test_all:
+    input:
+        rules.create_test.output.test_sequences,
+        rules.analyze_test.output.nextclade_tsv,
+        rules.test_clades.output.summary,
 
 if FETCH_SEQUENCES == True:
     rule fetch:
@@ -907,6 +911,7 @@ rule create_test:
         gff = GFF_PATH,                                          # reference annotation
         non_targets = NON_TARGET_SEQUENCES,                      # sequences from other species (negative controls)
         related_species = RELATED_SPECIES_FASTA if os.path.exists(RELATED_SPECIES_FASTA) else [],  # or we do a Entrez with the taxonid
+        muts = rules.mutLabels.output.newly_relevant
     output:
         test_sequences = "test_out/all_test_sequences.fasta",
         fragments = "test_out/fragments.fasta",
@@ -1075,13 +1080,6 @@ rule test_clades:
             --table-class {output.table_class} \
             --table-length {output.table_length}
         """
-
-
-## Full benchmark, including the figures. Requires testing/rivm_results.csv to be
-## current - see the RIVM round-trip section in README.md.
-rule test_all:
-    input:
-        rules.test_clades.output.summary,
 
 
 rule clean:
