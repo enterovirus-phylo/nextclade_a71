@@ -241,10 +241,6 @@ def main():
         rivm_self_outcome=meta.apply(lambda x: check(x["rivm_fragment"], x["rivm_WG"]), axis=1),
     )
 
-    report_rivm = meta[meta["VP1_covered"]].copy()
-    report_other = meta[~meta["VP1_covered"]].copy()
-
-
     # create a table with the number of correctly typed fragments by region and length, for both RIVM and Nextclade
     summary = (
         meta.groupby(["region", "VP1_covered", "length"]).agg(
