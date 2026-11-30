@@ -225,11 +225,8 @@ def main():
     rivm2ns = {}
     
     for _, row in meta.iterrows():
-            if row["rivm_WG"] != row["nextstrain"]:
-                if pd.notna(row["rivm_WG"]) and pd.notna(row["nextstrain"]):
-                    rivm2ns[(row["rivm_WG"])] = row["nextstrain"]
-
-    meta["rivm_corrected"] = meta["rivm_fragment"].map(lambda x: rivm2ns.get(x, x))
+        if row["rivm_WG"] not in {"NA", "nan"} and row["nextstrain"] not in {"NA", "nan"} and row["rivm_WG"] != row["nextstrain"]:
+            rivm2ns[row["rivm_WG"]] = row["nextstrain"]
 
    
     # --- Outcomes -----------------------------------------------------------
