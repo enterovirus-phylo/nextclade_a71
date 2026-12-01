@@ -232,11 +232,12 @@ def json_to_meta(virus, nextstrain_meta_file):
         attributes = ["clade_membership"]
         include_internal_nodes = False
 
+        count_strain_issue = 0
+
         for node in tree.find_clades():
             if node.is_terminal() or include_internal_nodes:
                 if len(node.name) > 10:
-                    print("Warning: Node name does not look like an accession (too long):", node.name, file=sys.stderr)
-                    print("The name will be stripped to the accession.", file=sys.stderr)
+                    count_strain_issue += 1
                     name = node.name.split("__")[1] if "__" in node.name else re.split("[^a-zA-Z0-9]+",node.name)[-1]   # else split with any none alphanumerical symbols
 
                 else:
@@ -263,6 +264,9 @@ def json_to_meta(virus, nextstrain_meta_file):
                 record["parent_name"] = getattr(node.parent, "name", "")
                 records.append(record)
 
+        if count_strain_issue > 0:
+            print(f"Found {count_strain_issue} nodes with strain issues. The strain name was longer than 10 characters and was stripped.", file=sys.stderr)
+
         # Convert records to a data frame and save as a tab-delimited file.
         df = pd.DataFrame(records)
         df.to_csv(
@@ -277,9 +281,15 @@ def json_to_meta(virus, nextstrain_meta_file):
 
 ## filter sequences for accession in nextstrain metadata
 def filter_seq_in_nextstrain(sequences_file, nextstrain_meta_file, filtered_seq):
-    """Filter sequences for accessions present in Nextstrain VP1 metadata and save to a new FASTA file."""
+    """Filter sequences for accessions present in Nextstrain VP1 metadata with an assigned clade,
+    and save them to a new FASTA file. Sequences without a clade have no ground truth to test against."""
     meta = pd.read_csv(nextstrain_meta_file, sep="\t")
-    accessions = set(meta["name"])
+    clade = meta["clade_membership"].astype("string").str.strip()
+    assigned = clade.notna() & (clade != "") & (clade.str.lower() != "unassigned")
+    n_dropped = (~assigned).sum()
+    if n_dropped:
+        print(f"Excluding {n_dropped} Nextstrain sequences without an assigned clade.", file=sys.stderr)
+    accessions = set(meta.loc[assigned, "name"])
 
     filtered_records = []
     for record in SeqIO.parse(sequences_file, "fasta"):
