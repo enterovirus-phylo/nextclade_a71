@@ -1028,10 +1028,9 @@ rule analyze_test:
         fi
         """
 
-## Package the VP1 fragments (test_out/mutated_VP1.fasta) for the manual RIVM round-trip.
+## Package the fragments (test_out/fragments.fasta) for the manual RIVM round-trip.
 ## Upload the resulting FASTA to the RIVM Enterovirus Genotyping Tool and save the
 ## CSV export as testing/rivm_results.csv, then run `snakemake test_clades`.
-print("To test clade assignment, upload test_out/mutated_VP1.fasta to the RIVM Enterovirus Genotyping Tool and save the CSV export as testing/rivm_results.csv, then run 'snakemake test_clades'.")
 
 ## Test clade assignment: Nextclade vs RIVM on the same fragments
 rule test_clades:
@@ -1059,6 +1058,16 @@ rule test_clades:
         "logs/clade_assignment.log"
     shell:
         """
+        # Stop if the RIVM export predates the current fragments (manual upload not redone)
+        if [ {input.rivm_results} -ot {input.fragments} ]; then
+            echo "" >&2
+            echo "WARNING: {input.rivm_results} is older than {input.fragments}." >&2
+            echo "The fragments were regenerated, so the RIVM results are out of date." >&2
+            echo "Upload {input.fragments} to the RIVM Enterovirus Genotyping Tool," >&2
+            echo "save the CSV export as {input.rivm_results}, then rerun 'snakemake test_clades'." >&2
+            exit 1
+        fi
+
         mkdir -p {output.dir}
 
         /usr/bin/time -v -o benchmarks/nextclade_fragments.time \
