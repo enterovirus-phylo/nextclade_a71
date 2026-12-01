@@ -285,12 +285,14 @@ Keep the total small enough for one RIVM upload.
 Nextstrain clade of the parent sequence:
 
 - *Nextclade*: the fragment call is compared directly with the Nextstrain clade.
-- *RIVM (agreement)*: RIVM's `VP1 subgenogroup` call is first converted to Nextstrain
-  names, then compared. The name mapping is built automatically from the parents, by
-  pairing RIVM's whole-genome call (`resources/subgenotypes_rivm.csv`) with the parent's
-  Nextstrain clade.
+- *RIVM (agreement)*: RIVM's `VP1 subgenogroup` call is compared with the parent's
+  Nextstrain clade, after that clade has been converted to RIVM's coarser names using
+  [`resources/clade_name_map.json`](resources/clade_name_map.json). The map lists each
+  RIVM clade and the Nextstrain subclades it includes (e.g. `"C1": ["C1.2", "C1.3"]`), so a
+  RIVM `C1` call on a C1.3 parent counts as correct. Clades not in the map are assumed to
+  have the same name in both systems. Add an entry when RIVM and Nextstrain names diverge.
 - *RIVM (self-consistency)*: the fragment call is compared with RIVM's own whole-genome
-  call on the parent, without any name mapping.
+  call on the parent (`resources/subgenotypes_rivm.csv`), without any name mapping.
 
 Each call is scored as `exact`, `wrong_clade` or `unassigned` (RIVM's "Could not assign"
 counts as unassigned). Parents without a Nextstrain clade are scored `no_truth` and left
