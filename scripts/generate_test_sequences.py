@@ -31,6 +31,7 @@ import subprocess
 import json
 import auspice_tree_to_table as at
 import generate_div as gd
+import re
 
 # Default fragment lengths (used when --lengths is not given)
 DEFAULT_LENGTHS = [100, 150, 200, 300, 500, 700, 1000, 1500, 2500, 3000]
@@ -201,7 +202,7 @@ def download_nextstrain_tree(virus, output_tree):
     """Download Nextstrain tree for a given genotype, translate it to metadata and save to TSV."""
     import requests
     gt = virus.replace(" ", "/").lower()
-    gt = gt.replace("/c", "/C").replace("/d", "/D").replace("/a", "/A").replace("/b", "/B")  # ensure proper case for URL
+    gt = gt.replace("/c", "/C").replace("/a", "/A").replace("/b", "/B")  # ensure proper case for URL; except EV-D68 -> NS tree is saved as d68
     url = f"https://nextstrain.org/charon/getDataset?prefix=groups/hodcroftlab/{gt}/vp1"
     print(url)
     response = requests.get(url)
@@ -233,10 +234,17 @@ def json_to_meta(virus, nextstrain_meta_file):
 
         for node in tree.find_clades():
             if node.is_terminal() or include_internal_nodes:
-                record = {
-                    "name": node.name
-                }
+                if len(node.name) > 10:
+                    print("Warning: Node name does not look like an accession (too long):", node.name, file=sys.stderr)
+                    print("The name will be stripped to the accession.", file=sys.stderr)
+                    name = node.name.split("__")[1] if "__" in node.name else re.split("[^a-zA-Z0-9]+",node.name)[-1]   # else split with any none alphanumerical symbols
 
+                else:
+                    name = node.name
+                record = {
+                    "name": name
+                }
+                
                 for attribute in attributes:
                     if attribute in node.node_attrs:
                         value = node.node_attrs[attribute]
