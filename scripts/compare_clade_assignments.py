@@ -77,8 +77,16 @@ def scored(meta):
     """Fragments with a ground truth, with boolean 'correct' columns for both tools."""
     meta = meta[meta["nextclade_outcome"] != "no_truth"].copy()
     meta["nextclade_ok"] = meta["nextclade_outcome"] == "exact"
-    meta["rivm_ok"] = meta["rivm_outcome"] == "exact"
+    if "rivm_outcome" in meta:
+        meta["rivm_ok"] = meta["rivm_outcome"] == "exact"
     return meta
+
+
+def rivm_cell(group, c, fmt):
+    """RIVM column value, '–' where VP1 is not covered; None when RIVM was not run."""
+    if "rivm_ok" not in group:
+        return None
+    return fmt(group["rivm_ok"].sum()) if c in VP1_CLASSES else "–"
 
 
 def class_table(meta, virus):
@@ -100,9 +108,9 @@ def class_table(meta, virus):
             "Length (nt)": length_range(group["length"]),
             "n": n,
             "Nextclade correct, n (%)": cell(group["nextclade_ok"].sum()),
-            "RIVM correct, n (%)": cell(group["rivm_ok"].sum()) if c in VP1_CLASSES else "–",
+            "RIVM correct, n (%)": rivm_cell(group, c, cell),
         })
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows).dropna(axis=1, how="all")
 
 
 def length_table(meta, virus):
@@ -119,7 +127,7 @@ def length_table(meta, virus):
             continue
         # complete regions collapse to one row, whole-genome fragments get one row per length
         if c.startswith("WG"):
-            subgroups = [(str(length), g) for length, g in group.groupby("length", sort=True)]
+            subgroups = [(str(length), g) for length, g in group.groupby("length", sort=True, dropna=False)]
         else:
             subgroups = [(length_range(group["length"]), group)]
         for length_label, g in subgroups:
@@ -130,9 +138,9 @@ def length_table(meta, virus):
                 "Length (nt)": length_label,
                 "n": n,
                 "Nextclade correct": f"{g['nextclade_ok'].sum()}/{n}",
-                "RIVM correct": f"{g['rivm_ok'].sum()}/{n}" if c in VP1_CLASSES else "–",
+                "RIVM correct": rivm_cell(g, c, lambda ok: f"{ok}/{n}"),
             })
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows).dropna(axis=1, how="all")
 
 
 
@@ -140,10 +148,10 @@ def length_table(meta, virus):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--nextclade", required=True, help="nextclade TSV for the fragments")
-    parser.add_argument("--rivm", required=True, help="RIVM typing tool CSV export")
-    parser.add_argument("--wg-rivm", required=True, help="RIVM whole-genome typing CSV export")
+    parser.add_argument("--rivm", required=False, help="RIVM typing tool CSV export")
+    parser.add_argument("--wg-rivm", required=False, help="RIVM whole-genome typing CSV export")
     parser.add_argument("--nextstrain", required=True, help="Nextstrain metadata TSV for the parent whole genomes")
-    parser.add_argument("--clade-map", required=True, help="JSON mapping each RIVM clade to the Nextstrain subclades it covers")
+    parser.add_argument("--clade-map", required=False, help="JSON mapping each RIVM clade to the Nextstrain subclades it covers")
     parser.add_argument("--clade-aliases", help="JSON mapping Nextclade clade labels to the Nextstrain label")
     parser.add_argument("--virus", required=True, help="Expected virus/type name, e.g. EV-A71")
     parser.add_argument("--recombinant-clades", default="", help="Comma-separated clades that denote recombinant forms")
@@ -153,11 +161,14 @@ def main():
     parser.add_argument("--table-length", help="Output publication table B (correct calls by fragment length) TSV")
     args = parser.parse_args()
 
+    rivm_args = [args.rivm, args.wg_rivm, args.clade_map]
+    if any(rivm_args) and not all(rivm_args):
+        parser.error("--rivm, --wg-rivm and --clade-map must be given together")
+    use_rivm = args.rivm is not None
+
     # read all files into memory
     nextclade = pd.read_csv(args.nextclade, sep="\t", keep_default_na=False, index_col=0)
     nextstrain = pd.read_csv(args.nextstrain, sep="\t", keep_default_na=False)
-    wg_rivm = pd.read_csv(args.wg_rivm, sep=",", keep_default_na=False)
-    rivm = pd.read_csv(args.rivm, sep=",", keep_default_na=False)
 
     # all params
     virus = args.virus
@@ -165,9 +176,6 @@ def main():
 
     # normalise missing values
     nextclade.clade = nextclade.clade.map(norm)
-    wg_rivm["rivm_WG"] = wg_rivm.RIVM.map(norm)
-    rivm["rivm_fragment"] = rivm["VP1 subgenogroup"].map(norm)
-    rivm["type"] = rivm["type"].map(norm)
     nextstrain["nextstrain"] = nextstrain.clade_membership.map(norm)
 
     # normalize accession in nextclade meta
@@ -175,23 +183,47 @@ def main():
     nextclade["region"] = nextclade["seqName"].str.split("_").str[1]
     nextclade["divergence"] = nextclade["seqName"].str.extract(r"div([\d.]+)")
 
-    rivm["accession"] = rivm["name"].str.split("_").str[0]
-    rivm["region"] = rivm["name"].str.split("_").str[1]
-    rivm["divergence"] = rivm["name"].str.extract(r"div([\d.]+)")
+    # fragment length = aligned reference span - deletions + insertions (NaN if alignment failed)
+    num = lambda col: pd.to_numeric(nextclade[col], errors="coerce")
+    nextclade["length"] = (num("alignmentEnd") - num("alignmentStart") + 1
+                           - num("totalDeletions") + num("totalInsertions")).astype("Int64")
 
     nextstrain = nextstrain.rename(columns={"name": "accession"})
 
     # keep only accession, clade and region columns
     nextstrain = nextstrain.drop(columns=["parent_name", "clade_membership"], errors="ignore")
-    wg_rivm = wg_rivm.drop(columns=["RIVM"], errors="ignore")
-    rivm = rivm[["accession", "region", "divergence", "rivm_fragment", "begin", "end", "length" ,"type"]]
 
     ## join all four datasets
-    meta = nextclade[["accession", "divergence", "region", "alignmentStart", "alignmentEnd", "clade"]].copy()
+    meta = nextclade[["accession", "divergence", "region", "alignmentStart", "alignmentEnd", "length", "clade"]].copy()
     meta = meta.rename(columns={"clade": "nextclade"})
     meta = pd.merge(meta, nextstrain, on="accession", how="left")
-    meta = pd.merge(meta, wg_rivm, on="accession", how="left")
-    meta = pd.merge(meta, rivm, on=["accession", "region", "divergence"], how="left")
+
+    if use_rivm:
+        wg_rivm = pd.read_csv(args.wg_rivm, sep=",", keep_default_na=False)
+        rivm = pd.read_csv(args.rivm, sep=",", keep_default_na=False)
+
+        wg_rivm["rivm_WG"] = wg_rivm["VP1 subgenogroup"].map(norm)
+        rivm["rivm_fragment"] = rivm["VP1 subgenogroup"].map(norm)
+        rivm["type"] = rivm["type"].map(norm)
+
+        rivm["accession"] = rivm["name"].str.split("_").str[0]
+        rivm["region"] = rivm["name"].str.split("_").str[1]
+        rivm["divergence"] = rivm["name"].str.extract(r"div([\d.]+)")
+
+        wg_rivm = wg_rivm.rename(columns={"name": "accession"})[["accession", "rivm_WG"]]
+        rivm = rivm[["accession", "region", "divergence", "rivm_fragment", "begin", "end", "type"]]
+
+        meta = pd.merge(meta, wg_rivm, on="accession", how="left")
+        meta = pd.merge(meta, rivm, on=["accession", "region", "divergence"], how="left")
+
+        # RIVM names are coarser than Nextstrain's, so collapse the Nextstrain ground truth to
+        # RIVM's resolution (e.g. C1.3 -> C1) rather than guessing a subclade from a RIVM call.
+        # Clades not listed in the map are assumed to have the same name in both systems.
+        with open(args.clade_map) as fh:
+            clade_map = json.load(fh)
+        ns2rivm = {sub: parent for parent, subs in clade_map.items() for sub in subs}
+        meta["nextstrain_rivm_level"] = meta["nextstrain"].map(
+            lambda x: ns2rivm.get(x, x) if pd.notna(x) else x)
 
     ## Split in two sets: one with partial or full VP1 fragments and one without
     vp1_start = int(meta.loc[meta["region"] == "VP1", "alignmentStart"].unique()[0])
@@ -203,15 +235,6 @@ def main():
     meta["VP1_covered"] = (meta["alignmentStart"] <= vp1_end) & (meta["alignmentEnd"] >= vp1_start) & (
         (meta["alignmentEnd"] - meta["alignmentStart"]) >= 100)
 
-    # RIVM names are coarser than Nextstrain's, so collapse the Nextstrain ground truth to
-    # RIVM's resolution (e.g. C1.3 -> C1) rather than guessing a subclade from a RIVM call.
-    # Clades not listed in the map are assumed to have the same name in both systems.
-    with open(args.clade_map) as fh:
-        clade_map = json.load(fh)
-    ns2rivm = {sub: parent for parent, subs in clade_map.items() for sub in subs}
-    meta["nextstrain_rivm_level"] = meta["nextstrain"].map(
-        lambda x: ns2rivm.get(x, x) if pd.notna(x) else x)
-
     # Some Nextclade labels are deliberate renames of a Nextstrain clade (e.g. EV-D68 "A2/D" for
     # Nextstrain "A2"). Score them as the clade they stand for; the raw call stays in "nextclade".
     aliases = {}
@@ -222,25 +245,19 @@ def main():
 
     # --- Outcomes -----------------------------------------------------------
     # summarize how many fragments are correctly typed by RIVM, and by nextclade, both compared to Nextstrain
-    meta = meta.assign(
-        nextclade_outcome=meta.apply(lambda x: check(x["nextclade_ns_level"], x["nextstrain"]), axis=1),
-        rivm_outcome=meta.apply(lambda x: check(x["rivm_fragment"], x["nextstrain_rivm_level"]), axis=1),
-        rivm_self_outcome=meta.apply(lambda x: check(x["rivm_fragment"], x["rivm_WG"]), axis=1),
-    )
+    meta["nextclade_outcome"] = meta.apply(lambda x: check(x["nextclade_ns_level"], x["nextstrain"]), axis=1)
+    tools = ["nextclade"]
+    if use_rivm:
+        meta["rivm_outcome"] = meta.apply(lambda x: check(x["rivm_fragment"], x["nextstrain_rivm_level"]), axis=1)
+        meta["rivm_self_outcome"] = meta.apply(lambda x: check(x["rivm_fragment"], x["rivm_WG"]), axis=1)
+        tools += ["rivm", "rivm_self"]
 
-    # create a table with the number of correctly typed fragments by region and length, for both RIVM and Nextclade
-    summary = (
-        meta.groupby(["region", "VP1_covered", "length"]).agg(
-            nextclade_exact=("nextclade_outcome", lambda x: (x == "exact").sum()),
-            nextclade_wrong=("nextclade_outcome", lambda x: (x == "wrong_clade").sum()),
-            nextclade_unassigned=("nextclade_outcome", lambda x: (x == "unassigned").sum()),
-            rivm_exact=("rivm_outcome", lambda x: (x == "exact").sum()),
-            rivm_wrong=("rivm_outcome", lambda x: (x == "wrong_clade").sum()),
-            rivm_unassigned=("rivm_outcome", lambda x: (x == "unassigned").sum()),
-            rivm_self_exact=("rivm_self_outcome", lambda x: (x == "exact").sum()),
-            rivm_self_wrong=("rivm_self_outcome", lambda x: (x == "wrong_clade").sum()),
-            rivm_self_unassigned=("rivm_self_outcome", lambda x: (x == "unassigned").sum()),
-        )
+    # count outcomes per region and length, one block of columns per tool (e.g. nextclade_exact)
+    groups = meta.groupby(["region", "VP1_covered", "length"], dropna=False)
+    summary = pd.concat(
+        [groups[f"{t}_outcome"].value_counts().unstack(fill_value=0)
+             .reindex(columns=OUTCOMES, fill_value=0).add_prefix(f"{t}_") for t in tools],
+        axis=1,
     )
 
     meta.to_csv(args.report, sep="\t", index=False)
