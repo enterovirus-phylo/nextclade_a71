@@ -19,25 +19,6 @@ import sys
 import pandas as pd
 import numpy as np
 
-# nextclade_file="test_out/clades/nextclade/nextclade.tsv"
-# rivm_file="testing/rivm_results.csv"
-# wg_rivm_file= "resources/subgenotypes_rivm.csv"
-# virus="EV-A71"
-# recombinant_clades= "C2.2,C2.3,C1.2,C1.3,C6"
-# report="test_out/clades/clade_assignment_report.tsv"
-# summary="test_out/clades/clade_assignment_summary.tsv"
-# nextstrain_file = "test_out/nextstrain_vp1_metadata.tsv"
-
-
-# # read all files into memory, normalising missing values to "NA" and trimming whitespace
-# nextclade = pd.read_csv(nextclade_file, sep="\t", keep_default_na=False, index_col=0)
-# nextstrain = pd.read_csv(nextstrain_file, sep="\t", keep_default_na=False)
-# wg_rivm = pd.read_csv(wg_rivm_file, sep=",", keep_default_na=False)
-# rivm = pd.read_csv(rivm_file, sep=",", keep_default_na=False)
-
-# # all params
-# recombinant_clades = [c for c in recombinant_clades.split(",") if c]
-
 # compared case-insensitively: nextclade emits lowercase "unassigned", RIVM "Could not assign"
 UNASSIGNED_VALUES = {"", "na", "NaN", "nan", "none", "could not assign", "unassigned"}
 
@@ -163,6 +144,7 @@ def main():
     parser.add_argument("--wg-rivm", required=True, help="RIVM whole-genome typing CSV export")
     parser.add_argument("--nextstrain", required=True, help="Nextstrain metadata TSV for the parent whole genomes")
     parser.add_argument("--clade-map", required=True, help="JSON mapping each RIVM clade to the Nextstrain subclades it covers")
+    parser.add_argument("--clade-aliases", help="JSON mapping Nextclade clade labels to the Nextstrain label")
     parser.add_argument("--virus", required=True, help="Expected virus/type name, e.g. EV-A71")
     parser.add_argument("--recombinant-clades", default="", help="Comma-separated clades that denote recombinant forms")
     parser.add_argument("--report", required=True, help="Output per-fragment TSV")
@@ -230,10 +212,18 @@ def main():
     meta["nextstrain_rivm_level"] = meta["nextstrain"].map(
         lambda x: ns2rivm.get(x, x) if pd.notna(x) else x)
 
+    # Some Nextclade labels are deliberate renames of a Nextstrain clade (e.g. EV-D68 "A2/D" for
+    # Nextstrain "A2"). Score them as the clade they stand for; the raw call stays in "nextclade".
+    aliases = {}
+    if args.clade_aliases:
+        with open(args.clade_aliases) as fh:
+            aliases = json.load(fh)
+    meta["nextclade_ns_level"] = meta["nextclade"].map(lambda x: aliases.get(x, x) if pd.notna(x) else x)
+
     # --- Outcomes -----------------------------------------------------------
     # summarize how many fragments are correctly typed by RIVM, and by nextclade, both compared to Nextstrain
     meta = meta.assign(
-        nextclade_outcome=meta.apply(lambda x: check(x["nextclade"], x["nextstrain"]), axis=1),
+        nextclade_outcome=meta.apply(lambda x: check(x["nextclade_ns_level"], x["nextstrain"]), axis=1),
         rivm_outcome=meta.apply(lambda x: check(x["rivm_fragment"], x["nextstrain_rivm_level"]), axis=1),
         rivm_self_outcome=meta.apply(lambda x: check(x["rivm_fragment"], x["rivm_WG"]), axis=1),
     )

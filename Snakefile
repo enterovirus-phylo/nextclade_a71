@@ -1095,7 +1095,7 @@ rule clean:
     shell:
         """
         rm -v ingest/data/*.* data/*.*
-        rm -rv results out-dataset test_out dataset.zip tmp
+        rm -rv results out-dataset test_out dataset.zip tmp ingest/data/nextclade_data
         """
 
 
