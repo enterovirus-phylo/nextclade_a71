@@ -25,6 +25,10 @@ UNASSIGNED_VALUES = {"", "na", "NaN", "nan", "none", "could not assign", "unassi
 # Per-row outcomes. Ordered worst-to-best for stacked plots.
 OUTCOMES = ["unassigned", "wrong_clade", "exact"]
 
+# comment. Minimum overlap (nt) with VP1 for a whole-genome fragment to count as
+# "overlaps VP1"; below this it is classed "outside VP1", where RIVM is shown as '–'.
+MIN_VP1_OVERLAP = 100
+
 #%%
 
 def norm(value):
@@ -183,10 +187,22 @@ def main():
     nextclade["region"] = nextclade["seqName"].str.split("_").str[1]
     nextclade["divergence"] = nextclade["seqName"].str.extract(r"div([\d.]+)")
 
-    # fragment length = aligned reference span - deletions + insertions (NaN if alignment failed)
+    # "PV437384_WG_div0.01 WG_1000nt_4392_5392 cds=..." -> 1000, 4392, 5392
+    coords = nextclade["seqName"].str.extract(r"WG_(\d+)nt_(\d+)_(\d+)")
+    coords.columns = ["length", "name_begin", "name_end"]
+    coords = coords.astype("Int64")   # extract returns strings; Int64 allows NA
+
+    # length: the design length, always correct for WG fragments.
+    # name_begin/name_end: positions in the PARENT genome; only the last fallback for the VP1 overlap.
+    # VP1/3D: names have no coordinates -> NA here, length filled from the alignment below.
+    nextclade[["length", "name_begin", "name_end"]] = coords
+
+    # Fallback for complete VP1/3D: aligned reference span - deletions + insertions
+    # (still NaN if the alignment failed)
     num = lambda col: pd.to_numeric(nextclade[col], errors="coerce")
-    nextclade["length"] = (num("alignmentEnd") - num("alignmentStart") + 1
-                           - num("totalDeletions") + num("totalInsertions")).astype("Int64")
+    length_aligned = (num("alignmentEnd") - num("alignmentStart") + 1
+                      - num("totalDeletions") + num("totalInsertions")).astype("Int64")
+    nextclade["length"] = nextclade["length"].fillna(length_aligned)   # CHANGED
 
     nextstrain = nextstrain.rename(columns={"name": "accession"})
 
@@ -194,7 +210,8 @@ def main():
     nextstrain = nextstrain.drop(columns=["parent_name", "clade_membership"], errors="ignore")
 
     ## join all four datasets
-    meta = nextclade[["accession", "divergence", "region", "alignmentStart", "alignmentEnd", "length", "clade"]].copy()
+    meta = nextclade[["accession", "divergence", "region", "alignmentStart", "alignmentEnd",
+                      "length", "name_begin", "name_end", "clade"]].copy()
     meta = meta.rename(columns={"clade": "nextclade"})
     meta = pd.merge(meta, nextstrain, on="accession", how="left")
 
@@ -202,7 +219,7 @@ def main():
         wg_rivm = pd.read_csv(args.wg_rivm, sep=",", keep_default_na=False)
         rivm = pd.read_csv(args.rivm, sep=",", keep_default_na=False)
 
-        wg_rivm["rivm_WG"] = wg_rivm["VP1 subgenogroup"].map(norm)
+        wg_rivm["rivm_WG"] = wg_rivm["RIVM"].map(norm)
         rivm["rivm_fragment"] = rivm["VP1 subgenogroup"].map(norm)
         rivm["type"] = rivm["type"].map(norm)
 
@@ -211,7 +228,8 @@ def main():
         rivm["divergence"] = rivm["name"].str.extract(r"div([\d.]+)")
 
         wg_rivm = wg_rivm.rename(columns={"name": "accession"})[["accession", "rivm_WG"]]
-        rivm = rivm[["accession", "region", "divergence", "rivm_fragment", "begin", "end", "type"]]
+        rivm = rivm.rename(columns={"begin": "rivm_begin", "end": "rivm_end"})
+        rivm = rivm[["accession", "region", "divergence", "rivm_fragment", "rivm_begin", "rivm_end", "type"]]
 
         meta = pd.merge(meta, wg_rivm, on="accession", how="left")
         meta = pd.merge(meta, rivm, on=["accession", "region", "divergence"], how="left")
@@ -225,15 +243,51 @@ def main():
         meta["nextstrain_rivm_level"] = meta["nextstrain"].map(
             lambda x: ns2rivm.get(x, x) if pd.notna(x) else x)
 
-    ## Split in two sets: one with partial or full VP1 fragments and one without
-    vp1_start = int(meta.loc[meta["region"] == "VP1", "alignmentStart"].unique()[0])
-    vp1_end = int(meta.loc[meta["region"] == "VP1", "alignmentEnd"].unique()[0])
-
-    # convert class to integer for easier filtering
+    # convert to numbers first (empty string = failed alignment -> NaN)
     meta["alignmentStart"] = meta["alignmentStart"].replace("", np.nan).astype(float)
     meta["alignmentEnd"] = meta["alignmentEnd"].replace("", np.nan).astype(float)
-    meta["VP1_covered"] = (meta["alignmentStart"] <= vp1_end) & (meta["alignmentEnd"] >= vp1_start) & (
-        (meta["alignmentEnd"] - meta["alignmentStart"]) >= 100)
+
+    ## Split in two sets: whole-genome fragments that overlap VP1 and ones that don't
+    # VP1 overlap from three coordinate sources, in order of priority:
+    #   1. RIVM begin/end (BLAST)     -> RIVM's reference coordinates
+    #   2. Nextclade alignment         -> Nextclade's reference coordinates
+    #   3. begin/end in the name       -> parent-genome coordinates (only if both tools failed)
+    # Each source has its own coordinate system, so the VP1 boundaries are taken from the
+    # complete VP1 fragments IN THAT SAME SOURCE (widest span: min start, max end).
+    # All intervals are converted to 0-based, end excluded [start, end), so overlap = min(end) - max(start).
+    vp1_rows = meta["region"] == "VP1"
+
+    def vp1_overlap(start, end):
+        """Overlap (nt) of each fragment [start, end) with VP1 in the same coordinate system."""
+        vp1_start, vp1_end = start[vp1_rows].min(), end[vp1_rows].max()
+        if pd.isna(vp1_start) or pd.isna(vp1_end):        # no VP1 coordinates in this source
+            return pd.Series(np.nan, index=meta.index)
+        # clip() = NA-safe column version of min/max; negative = no overlap
+        return end.clip(upper=vp1_end) - start.clip(lower=vp1_start)
+
+    # Nextclade: 1-based, end included -> start - 1
+    overlap_nc = vp1_overlap(meta["alignmentStart"] - 1, meta["alignmentEnd"])
+    # Name: already 0-based, end excluded (end - begin = length). No VP1 positions in parent-genome
+    # coordinates are known, so Nextclade's reference VP1 is used -> approximate (5'UTR length differs).
+    nc_vp1 = (meta.loc[vp1_rows, "alignmentStart"].min() - 1, meta.loc[vp1_rows, "alignmentEnd"].max())
+    overlap_name = (meta["name_end"].astype(float).clip(upper=nc_vp1[1])
+                    - meta["name_begin"].astype(float).clip(lower=nc_vp1[0]))
+
+    overlap, source = overlap_nc, pd.Series(np.where(overlap_nc.notna(), "nextclade", None), index=meta.index)
+    if use_rivm:
+        # RIVM: end - begin = length (e.g. 3336 - 2445 = 891), i.e. already [begin, end)
+        num = lambda col: pd.to_numeric(meta[col], errors="coerce")   # "" -> NaN
+        overlap_rivm = vp1_overlap(num("rivm_begin"), num("rivm_end"))
+        overlap = overlap_rivm.fillna(overlap_nc)                     # RIVM first, then Nextclade
+        source = source.mask(overlap_rivm.notna(), "rivm")
+    source = source.mask(overlap.isna() & overlap_name.notna(), "name")
+    overlap = overlap.fillna(overlap_name)                            # last fallback: the name
+
+    meta["VP1_overlap"] = overlap
+    meta["VP1_overlap_source"] = source   # check in the report which source was used
+    # NA only for VP1/3D rows without any coordinates; fragment_class() ignores those,
+    # and fails loudly if a WG row has no overlap at all.
+    meta["VP1_covered"] = (overlap >= MIN_VP1_OVERLAP).astype("boolean").mask(overlap.isna())
 
     # Some Nextclade labels are deliberate renames of a Nextstrain clade (e.g. EV-D68 "A2/D" for
     # Nextstrain "A2"). Score them as the clade they stand for; the raw call stays in "nextclade".
