@@ -311,9 +311,6 @@ PV684179
 PV684191
 PV684190
 
-# exact same seq as PP548279. Duplicate?
-PP548275
-
 # same patient, 5 samples
 #EU414331 #day0
 EU414332
