@@ -824,7 +824,7 @@ rule subsample_example_sequences:
             --min-length 4000 \
             --include {input.incl_examples} \
             --exclude {input.exclude} {input.outliers} \
-            --exclude-where "clade=D" "clade=E" "clade=F" "clade=G" "clade=A" "clade=C1.2" "clade=C2.3" "clade=RFs" "clade=C5" \
+            --exclude-where "clade=D" "clade=E" "clade=F" "clade=G" "clade=A" "clade=C1.2" "clade=C2.3" "clade=RFs"  "clade=C5" "clade=unassigned" \
             --exclude-ambiguous-dates-by year \
             --probabilistic-sampling \
             --output-sequences {output.example_sequences}
@@ -1094,8 +1094,8 @@ rule test_clades:
 rule clean:
     shell:
         """
-        rm -v ingest/data/*.* data/*.*
-        rm -rv results out-dataset test_out dataset.zip tmp ingest/data/nextclade_data
+        rm -v data/*.*
+        rm -rv results out-dataset test_out dataset.zip tmp ingest/data/nextclade_data ingest/results/* 
         """
 
 
