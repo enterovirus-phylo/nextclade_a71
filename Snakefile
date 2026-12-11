@@ -1028,6 +1028,40 @@ rule analyze_test:
         fi
         """
 
+rule test_seed_match:
+    input:
+        dataset = rules.assemble_dataset.output.dataset_zip,
+        sequences = rules.create_test.output.test_sequences,            # NCBI sequences + fragments + recombinants + non-targets + related species
+    output:
+        nextclade_dir = directory("test_out/seed_match_results"),
+        tsv = "test_out/seed_match_results.tsv",
+    params:
+        min_seed_cover = 0.99,
+        seedrange = [0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9] # range of seed cover values to test, 0.05 increments
+    log:
+        "logs/seed_match.log"
+    run:
+        ###
+        # 1. Run all sequences through Nextclade Dataset with a seedmatchcover of 0.99 so that we can get the required seedmatchcover for each sequence in the log
+        # 2. extract the required seedmatchcover from the log and save it to a csv file: accession\tseedmatchcover
+        # 3. for each seedrange value, list the number of seqs that would have been aligned for the genotype / EV-As and other categories, and the number of seqs that would have failed
+        # 4. save the results to a tsv file
+
+        # Shell command to run Nextclade with the specified min_seed_cover parameter and log the output. The log will contain information about which sequences passed or failed based on the seed match coverage.
+        shell("""nextclade3 run \
+            --input-dataset {input.dataset} \
+            --min-seed-cover {params.min_seed_cover} \
+            --output-all {output.nextclade_dir} \
+            {input.sequences} \
+            > {log} 2>&1
+            """)
+
+        
+
+        
+
+    
+
 ## Package the fragments (test_out/fragments.fasta) for the manual RIVM round-trip.
 ## Upload the resulting FASTA to the RIVM Enterovirus Genotyping Tool and save the
 ## CSV export as testing/rivm_results.csv, then run `snakemake test_clades`.
