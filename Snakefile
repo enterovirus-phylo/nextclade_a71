@@ -548,6 +548,7 @@ rule extract_clades_tsv:
     run:
         import json
         import csv
+        from Bio import SeqIO
 
         with open(input.json) as f:
             data = json.load(f)
@@ -1029,25 +1030,36 @@ rule analyze_test:
         """
 
 rule test_seed_match:
+    """
+    1. Run all sequences with a min seed cover of 0.99: every sequence below that fails,
+       and Nextclade logs the seed cover it reached.
+    2. Extract the seed cover per sequence from the log.
+    3. For each value in seedrange, count per category the sequences that would align or fail.
+    4. Save the results to a TSV file.
+    """
     input:
         dataset = rules.assemble_dataset.output.dataset_zip,
         sequences = rules.create_test.output.test_sequences,            # NCBI sequences + fragments + recombinants + non-targets + related species
     output:
         nextclade_dir = directory("test_out/seed_match_results"),
-        tsv = "test_out/seed_match_results.tsv",
+        seed_cover = "test_out/seed_match_required_cover.tsv",          # per sequence: seed cover reported by Nextclade
+        tsv = "test_out/seed_match_results.tsv",                        # per threshold and category: aligned / failed counts
     params:
         min_seed_cover = 0.99,
-        seedrange = [0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9] # range of seed cover values to test, 0.05 increments
+        seedrange = [0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95], # range of seed cover values to test, 0.05 increments
+        virus = config["attributes"]["name"],
+        abbrev = VIRUS_ABBREV,
+        related_label = RELATED_SPECIES_LABEL,
+        related_patterns = ["EV-A", "CVA"],
     log:
         "logs/seed_match.log"
     run:
-        ###
-        # 1. Run all sequences through Nextclade Dataset with a seedmatchcover of 0.99 so that we can get the required seedmatchcover for each sequence in the log
-        # 2. extract the required seedmatchcover from the log and save it to a csv file: accession\tseedmatchcover
-        # 3. for each seedrange value, list the number of seqs that would have been aligned for the genotype / EV-As and other categories, and the number of seqs that would have failed
-        # 4. save the results to a tsv file
+        import sys
+        import csv
+        from Bio import SeqIO
+        sys.path.insert(0, "scripts")
+        from parse_nextclade_log import parse_nextclade_log, extract_seed_cover_per_sequence, categorize_test_sequences
 
-        # Shell command to run Nextclade with the specified min_seed_cover parameter and log the output. The log will contain information about which sequences passed or failed based on the seed match coverage.
         shell("""nextclade3 run \
             --input-dataset {input.dataset} \
             --min-seed-cover {params.min_seed_cover} \
@@ -1056,11 +1068,51 @@ rule test_seed_match:
             > {log} 2>&1
             """)
 
-        
+        failed_seqs, _ = parse_nextclade_log(log[0])
+        seed_cover = extract_seed_cover_per_sequence(log[0])    # failed seqs only; None = failed for another reason
 
-        
+        categories = categorize_test_sequences(
+            failed_seqs, input.sequences, {}, params.virus, params.abbrev,
+            params.related_label or None, params.related_patterns,
+        )
+        # categorize_test_sequences does not assign every sequence, so also report all sequences together
+        category_of = {seq_id: cat for cat, stats in categories.items() for seq_id in stats["seq_ids"]}
+        all_seq_ids = [record.id for record in SeqIO.parse(input.sequences, "fasta")]
+        groups = {**{cat: stats["seq_ids"] for cat, stats in categories.items()}, "all": all_seq_ids}
 
-    
+        def aligns(seq_id, threshold):
+            if seq_id not in seed_cover:
+                return True                                     # passed at min_seed_cover, so passes any lower threshold
+            cover = seed_cover[seq_id]
+            return cover is not None and cover >= threshold * 100
+
+        # Per-sequence table
+        with open(output.seed_cover, "w", newline="") as f:
+            writer = csv.writer(f, delimiter="\t")
+            writer.writerow(["accession", "category", "seed_cover_pct", "status"])
+            for seq_id in all_seq_ids:
+                if seq_id not in seed_cover:
+                    cover, status = "", f"passed_at_{params.min_seed_cover}"
+                elif seed_cover[seq_id] is None:
+                    cover, status = "", "failed_other_reason"
+                else:
+                    cover, status = seed_cover[seq_id], "failed_seed_cover"
+                writer.writerow([seq_id, category_of.get(seq_id, "uncategorized"), cover, status])
+
+        # Per-threshold summary
+        with open(output.tsv, "w", newline="") as f:
+            writer = csv.writer(f, delimiter="\t")
+            writer.writerow(["min_seed_cover", "category", "total", "aligned", "failed", "pct_aligned"])
+            for threshold in params.seedrange:
+                for cat, seq_ids in groups.items():
+                    total = len(seq_ids)
+                    aligned = sum(aligns(s, threshold) for s in seq_ids)
+                    pct = round(100 * aligned / total, 1) if total else ""
+                    writer.writerow([threshold, cat, total, aligned, total - aligned, pct])
+
+        print(f"Per-sequence seed cover written to: {output.seed_cover}")
+        print(f"Seed cover threshold summary written to: {output.tsv}")
+
 
 ## Package the fragments (test_out/fragments.fasta) for the manual RIVM round-trip.
 ## Upload the resulting FASTA to the RIVM Enterovirus Genotyping Tool and save the
