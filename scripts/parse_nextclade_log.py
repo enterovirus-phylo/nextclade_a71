@@ -398,10 +398,12 @@ def summarize_results(failed_sequences, coverage_pcts, total_sequences, seq_leng
         median_len_idx = len(sorted_len) // 2
         print(f"  Median: {sorted_len[median_len_idx]} bp")
     
-    print(f"\nQC Overall Status (all sequences):")
-    for status in ['good', 'mediocre', 'bad', 'failed']:
+    print(f"\nQC Overall Status (aligned sequences, excluding failed):")
+    table_statuses = ['good', 'mediocre', 'bad']
+    n_aligned = sum(all_qc_counter.get(s, 0) for s in table_statuses)
+    for status in table_statuses:
         count = all_qc_counter.get(status, 0)
-        pct = 100 * count / len(all_qc_status) if all_qc_status else 0
+        pct = 100 * count / n_aligned if n_aligned else 0
         print(f"  {status:10}: {count:5} ({pct:5.1f}%)")
     
     print(f"{'='*60}\n")

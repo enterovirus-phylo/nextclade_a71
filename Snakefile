@@ -1045,8 +1045,8 @@ rule test_seed_match:
         seed_cover = "test_out/seed_match_required_cover.tsv",          # per sequence: seed cover reported by Nextclade
         tsv = "test_out/seed_match_results.tsv",                        # per threshold and category: aligned / failed counts
     params:
-        min_seed_cover = 0.99,
-        seedrange = [0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95], # range of seed cover values to test, 0.05 increments
+        min_seed_cover = 1.0,
+        seedrange = [v / 100 for v in range(30, 100, 5)],               # seed cover values to test: 0.3 to 0.95 in 0.05 increments
         virus = config["attributes"]["name"],
         abbrev = VIRUS_ABBREV,
         related_label = RELATED_SPECIES_LABEL,
